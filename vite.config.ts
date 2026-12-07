@@ -49,7 +49,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

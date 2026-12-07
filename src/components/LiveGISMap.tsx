@@ -1,9 +1,10 @@
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { LocateFixed, Search } from 'lucide-react';
+import { LocateFixed, Radio, Search, Users } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PAKISTAN_PROVINCES,
+  type DetectedHumanLife,
   type FireEngine,
   type FireStation,
   type GeoRegion,
@@ -36,6 +37,71 @@ function makeDivIcon(bg: string, label: string, ring = '#ffffff') {
     iconSize: [28, 28],
     iconAnchor: [14, 14],
     popupAnchor: [0, -14],
+  });
+}
+
+function makeRescueDroneIcon(isDeployed: boolean, survivorCount: number) {
+  if (!isDeployed) {
+    return L.divIcon({
+      className: 'pfr-drone-standby',
+      html: `<div style="display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:6px;background:#475569;color:#e2e8f0;font-size:9px;font-weight:700;letter-spacing:0.03em;border:1.5px solid #cbd5e1;box-shadow:0 1px 4px rgba(0,0,0,0.3);">UAV</div>`,
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+      popupAnchor: [0, -13],
+    });
+  }
+
+  const safeCount = Math.max(0, Math.min(99, Math.trunc(survivorCount)));
+  const countBadge =
+    safeCount > 0
+      ? `<span style="position:absolute;bottom:-5px;right:-6px;min-width:16px;height:16px;padding:0 3px;border-radius:4px;background:#f59e0b;color:#0f172a;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;border:1.5px solid #ffffff;box-shadow:0 1px 3px rgba(0,0,0,0.35);">${safeCount}</span>`
+      : '';
+
+  return L.divIcon({
+    className: 'pfr-drone-active',
+    html: `<div style="position:relative;width:38px;height:38px;display:flex;align-items:center;justify-content:center;">
+      <span class="pfr-pulse-ring" style="position:absolute;inset:0;border-radius:10px;border:2px solid #06b6d4;background:rgba(6,182,212,0.18);"></span>
+      <div style="position:relative;width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#312e81,#0891b2);color:#ffffff;border:2px solid #67e8f9;box-shadow:0 3px 10px rgba(8,145,178,0.5);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 4l5 5M20 4l-5 5M4 20l5-5M20 20l-5-5"/>
+          <circle cx="4" cy="4" r="2"/><circle cx="20" cy="4" r="2"/>
+          <circle cx="4" cy="20" r="2"/><circle cx="20" cy="20" r="2"/>
+          <rect x="9" y="9" width="6" height="6" rx="1"/>
+        </svg>
+      </div>
+      <span style="position:absolute;top:-4px;right:-4px;width:10px;height:10px;border-radius:9999px;background:#10b981;border:2px solid #ffffff;box-shadow:0 0 6px #10b981;" title="Live Feed Active"></span>
+      ${countBadge}
+    </div>`,
+    iconSize: [38, 38],
+    iconAnchor: [19, 19],
+    popupAnchor: [0, -19],
+  });
+}
+
+function makeSurvivorMarkerIcon(status: DetectedHumanLife['status']) {
+  const isSaved = status === 'SAVED_BY_RESCUE';
+  const isGuided = status === 'GUIDED_TO_SAFETY';
+  const bg = isSaved ? '#059669' : isGuided ? '#0284c7' : '#d97706';
+  const ring = isSaved ? '#a7f3d0' : isGuided ? '#bae6fd' : '#fde68a';
+  const tag = isSaved ? 'SAVED' : isGuided ? 'GUIDE' : 'LIFE';
+  const pulse = !isSaved
+    ? `<span class="pfr-pulse-ring" style="position:absolute;inset:-2px;border-radius:8px;border:2px solid ${bg};"></span>`
+    : '';
+
+  return L.divIcon({
+    className: 'pfr-survivor-marker',
+    html: `<div style="position:relative;width:36px;height:26px;display:flex;align-items:center;justify-content:center;">
+      ${pulse}
+      <div style="position:relative;padding:0 5px;height:22px;border-radius:6px;background:${bg};color:#ffffff;font-size:9px;font-weight:800;letter-spacing:0.03em;border:1.5px solid ${ring};box-shadow:0 2px 6px rgba(0,0,0,0.4);display:flex;align-items:center;gap:3px;">
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+          <circle cx="12" cy="7" r="4"/><path d="M5.5 21a6.5 6.5 0 0 1 13 0"/>
+        </svg>
+        <span>${tag}</span>
+      </div>
+    </div>`,
+    iconSize: [36, 26],
+    iconAnchor: [18, 13],
+    popupAnchor: [0, -13],
   });
 }
 
@@ -125,6 +191,37 @@ export const LiveGISMap: React.FC<LiveGISMapProps> = ({
     });
     return Array.from(set).sort();
   }, [regions, stations, provinceFilter]);
+
+  const droneMissionStats = useMemo(() => {
+    const activeDrones = drones.filter(
+      (d) => d.status !== 'STANDBY' && d.status !== 'MAINTENANCE'
+    );
+    const liveFeedDrones = activeDrones.filter(
+      (d) => d.current_lat !== null && d.current_lng !== null
+    );
+    let atRiskCount = 0;
+    let guidedCount = 0;
+    let savedInScanCount = 0;
+    let totalSavedHistorical = 0;
+
+    for (const d of drones) {
+      totalSavedHistorical += d.lives_saved_count;
+      for (const h of d.detected_humans) {
+        if (h.status === 'DETECTED_AT_RISK') atRiskCount++;
+        else if (h.status === 'GUIDED_TO_SAFETY') guidedCount++;
+        else if (h.status === 'SAVED_BY_RESCUE') savedInScanCount++;
+      }
+    }
+
+    return {
+      activeDrones,
+      liveFeedCount: liveFeedDrones.length,
+      atRiskCount,
+      guidedCount,
+      savedCount: Math.max(totalSavedHistorical, savedInScanCount),
+      totalSurvivorsIdentified: atRiskCount + guidedCount + savedInScanCount,
+    };
+  }, [drones]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -303,21 +400,39 @@ export const LiveGISMap: React.FC<LiveGISMapProps> = ({
       pin.addTo(group);
     }
 
-    // Rescue Drones & Detected Human Lives
+    // Rescue Drones & Drone-Assisted Survivor Identification Markers
     for (const drone of drones) {
+      const isDeployed = drone.status !== 'STANDBY' && drone.status !== 'MAINTENANCE';
+      const hasLiveFeed = isDeployed && drone.current_lat !== null && drone.current_lng !== null;
+      const atRiskCount = drone.detected_humans.filter((h) => h.status !== 'SAVED_BY_RESCUE').length;
+
       if (drone.current_lat !== null && drone.current_lng !== null) {
-        const isDeployed = drone.status !== 'STANDBY' && drone.status !== 'MAINTENANCE';
+        if (isDeployed) {
+          L.circle([drone.current_lat, drone.current_lng], {
+            radius: 110,
+            color: '#0891b2',
+            weight: 1.5,
+            opacity: 0.55,
+            fillColor: '#06b6d4',
+            fillOpacity: 0.1,
+            dashArray: '4, 5',
+          }).addTo(group);
+        }
+
         const marker = L.marker([drone.current_lat, drone.current_lng], {
-          icon: makeDivIcon(isDeployed ? '#4F46E5' : '#475569', 'DRN', isDeployed ? '#a5b4fc' : '#cbd5e1'),
+          icon: makeRescueDroneIcon(isDeployed, drone.detected_humans.length),
+          zIndexOffset: isDeployed ? 450 : 100,
         });
         marker.bindPopup(
-          buildSafePopupNode(drone.callsign, [
-            ['Status', drone.status],
-            ['Instruction', drone.current_instruction || 'Standby'],
+          buildSafePopupNode(`${drone.callsign}${isDeployed ? ' · ACTIVE MISSION' : ''}`, [
+            ['Mission Status', drone.status.replaceAll('_', ' ')],
+            ['Live Feed', hasLiveFeed ? 'ONLINE · Thermal & Optical Stream Active' : 'Standby / Feed Offline'],
+            ['Instruction', drone.current_instruction ? drone.current_instruction.replaceAll('_', ' ') : 'Standby'],
+            ['Target Incident', drone.assigned_incident_id || 'Unassigned'],
             ['Fire Intensity', `${drone.fire_intensity_pct}%`],
             ['Suppressant Load', `${drone.suppressant_load_pct}%`],
             ['Battery', `${drone.battery_pct}%`],
-            ['Human Lives Saved', String(drone.lives_saved_count)],
+            ['Survivors Identified', `${drone.detected_humans.length} (${atRiskCount} active, ${drone.lives_saved_count} saved)`],
           ])
         );
         marker.addTo(group);
@@ -330,7 +445,7 @@ export const LiveGISMap: React.FC<LiveGISMapProps> = ({
                 [drone.current_lat, drone.current_lng],
                 [targetInc.latitude, targetInc.longitude],
               ],
-              { color: '#4F46E5', weight: 2.5, dashArray: '4, 6' }
+              { color: '#0891b2', weight: 2.5, dashArray: '5, 6' }
             ).addTo(group);
           }
         }
@@ -338,14 +453,31 @@ export const LiveGISMap: React.FC<LiveGISMapProps> = ({
 
       for (const human of drone.detected_humans) {
         const isSaved = human.status === 'SAVED_BY_RESCUE';
+        if (drone.current_lat !== null && drone.current_lng !== null && isDeployed) {
+          L.polyline(
+            [
+              [drone.current_lat, drone.current_lng],
+              [human.lat, human.lng],
+            ],
+            {
+              color: isSaved ? '#059669' : '#f59e0b',
+              weight: 1.5,
+              opacity: 0.75,
+              dashArray: '2, 4',
+            }
+          ).addTo(group);
+        }
+
         const hMarker = L.marker([human.lat, human.lng], {
-          icon: makeDivIcon(isSaved ? '#059669' : '#D97706', isSaved ? 'OK' : 'LIFE', '#ffffff'),
+          icon: makeSurvivorMarkerIcon(human.status),
+          zIndexOffset: isSaved ? 300 : 500,
         });
         hMarker.bindPopup(
-          buildSafePopupNode(human.label, [
+          buildSafePopupNode(`Survivor ID ${human.id}: ${human.label}`, [
             ['Rescue Status', human.status.replaceAll('_', ' ')],
-            ['Detection', human.confidence],
-            ['Drone Unit', drone.callsign],
+            ['Thermal Identification', human.confidence],
+            ['Spotter Drone', drone.callsign],
+            ['Live Feed Link', hasLiveFeed ? 'Active Thermal Lock' : 'Last Known Position'],
             ['Coordinates', `${human.lat.toFixed(5)}, ${human.lng.toFixed(5)}`],
           ])
         );
@@ -446,11 +578,19 @@ export const LiveGISMap: React.FC<LiveGISMapProps> = ({
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            <strong className="text-indigo-600 dark:text-indigo-400">DRN</strong> Rescue Drone
+            <strong className="text-cyan-600 dark:text-cyan-400">Active UAV</strong> Live Feed
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            <strong className="text-amber-600">LIFE</strong> Human Life Signal
+            <strong className="text-slate-500">UAV</strong> Standby
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="text-amber-600">LIFE / GUIDE</strong> Survivor Signal
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="text-emerald-600">SAVED</strong> Rescued
           </span>
           {onPickLocation && (
             <>
@@ -460,6 +600,82 @@ export const LiveGISMap: React.FC<LiveGISMapProps> = ({
           )}
         </div>
       </div>
+
+      {/* Specialized Active Rescue Drone Live Feed & Survivor Identification Status Bar */}
+      {drones.length > 0 && (
+        <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  droneMissionStats.liveFeedCount > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                }`}
+              />
+              <Radio
+                className={`w-3.5 h-3.5 ${
+                  droneMissionStats.liveFeedCount > 0
+                    ? 'text-cyan-600 dark:text-cyan-400'
+                    : 'text-slate-400'
+                }`}
+              />
+              <span>
+                {droneMissionStats.liveFeedCount > 0
+                  ? `LIVE UAV FEED ACTIVE (${droneMissionStats.liveFeedCount} Deployed)`
+                  : 'UAV Telemetry Standby'}
+              </span>
+            </div>
+
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">|</span>
+
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+              <Users className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>
+                Thermal Survivors:{' '}
+                <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
+                  {droneMissionStats.totalSurvivorsIdentified}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-700 dark:text-amber-400">
+                At Risk: <strong className="font-mono tabular-nums">{droneMissionStats.atRiskCount}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-sky-700 dark:text-sky-400">
+                Guided: <strong className="font-mono tabular-nums">{droneMissionStats.guidedCount}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-emerald-700 dark:text-emerald-400">
+                Saved: <strong className="font-mono tabular-nums">{droneMissionStats.savedCount}</strong>
+              </span>
+            </div>
+          </div>
+
+          {droneMissionStats.activeDrones.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {droneMissionStats.activeDrones.map((d) => (
+                <button
+                  key={d.drone_id}
+                  type="button"
+                  onClick={() => {
+                    if (mapRef.current && d.current_lat !== null && d.current_lng !== null) {
+                      mapRef.current.setView([d.current_lat, d.current_lng], 17, { animate: true });
+                    }
+                  }}
+                  className="px-2 py-1 rounded border border-cyan-300 dark:border-cyan-800 bg-white dark:bg-slate-950 text-[11px] font-mono text-cyan-800 dark:text-cyan-300 hover:border-cyan-500 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  <span>{d.callsign.replace(' [DEMO]', '')}</span>
+                  {d.detected_humans.length > 0 && (
+                    <span className="text-amber-600 dark:text-amber-400 font-bold">
+                      · {d.detected_humans.length} LIFE
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div ref={containerRef} className={`w-full ${heightClass}`} />
     </div>
