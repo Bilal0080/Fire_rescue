@@ -1,0 +1,6 @@
+{
+  "name": "Pakistan Fire Rescue",
+  "description": "One Click. One Location. Faster Rescue. Nationwide emergency firefighting, live GIS incident mapping, and multi-agency dispatch coordination platform for Pakistan.",
+  "requestFramePermissions": ["geolocation", "microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
